@@ -1,5 +1,7 @@
 # Rover Challenge — 1 TB/Day Webhooks
 
+[![Tests](https://github.com/akash-dudhbhate/rover-webhooks-design/actions/workflows/tests.yml/badge.svg)](https://github.com/akash-dudhbhate/rover-webhooks-design/actions/workflows/tests.yml)
+
 **Ack only after the event is durably in the log — a downstream
 crash becomes disk backlog, not data loss. Dedupe is tiered
 (Bloom → exact store → unique index), delivery at-least-once with
@@ -75,3 +77,24 @@ python3 benchmark_ledger.py       # Option 4
 Honest reading: these prove the logic is correct and cheap —
 **not** production capacity, which is bounded by the durable log
 and scales horizontally (see `DESIGN.md`).
+
+## Project
+
+This is the main submission repo; Options 1, 3 and 4 also live in
+their own repositories, one design per repo, not all in one —
+see [`docs/repo-structure.md`](docs/repo-structure.md).
+
+- Branches: `main` stable/protected, `dev` integration, short-lived
+  `feature/*` / `fix/*` / `docs/*` via PR — [`docs/branching-and-releases.md`](docs/branching-and-releases.md)
+- Tracking: GitHub Projects board, labels, milestones, issue and
+  comment conventions — [`docs/project-board.md`](docs/project-board.md)
+- Docs index: [`docs/README.md`](docs/README.md) ·
+  Roadmap: [`docs/roadmap.md`](docs/roadmap.md) ·
+  Changelog: [`CHANGELOG.md`](CHANGELOG.md)
+- Contributing: [`CONTRIBUTING.md`](CONTRIBUTING.md) ·
+  Security: [`SECURITY.md`](SECURITY.md) ·
+  Conduct: [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)
+
+## License
+
+[MIT](LICENSE) © 2026 Akash Dudhbhate.
