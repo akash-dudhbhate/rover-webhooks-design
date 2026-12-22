@@ -102,17 +102,16 @@ Design choices in the contract:
 
 ## 4. Architecture
 
-```
-Senders
-  → LB / API gateway        (TLS, size cap, per-sender rate limit)
-  → Ingestion service       (stateless: verify HMAC, assign ingest_id,
-                             compute idempotency key)
-  → Durable log             (Kafka / Redpanda, partitioned by sender_id,
-                             acks=all, min ISR ≥ 2, ack after quorum write)
-  → Stream processors       (dedupe check → enrich / route)
-  → Downstream consumers    (detection, indexing, alerts)
-  → Object-storage archive  (raw events, zstd, partitioned date/sender)
-  → DLQ + replay tooling
+```mermaid
+flowchart LR
+    S[Senders] --> GW[Gateway<br/>TLS · size cap · per-sender limit]
+    GW --> ING[Ingestion, stateless<br/>verify HMAC · assign ingest_id]
+    ING -->|acks=all, min ISR 2<br/>ack after quorum write| LOG[(Durable log<br/>Kafka/Redpanda, by sender_id)]
+    LOG --> PROC[Stream processors<br/>tiered dedupe · enrich · route]
+    PROC --> DOWN[Downstream consumers<br/>detection · indexing · alerts]
+    LOG --> ARC[(Object archive<br/>zstd, date/sender)]
+    PROC --> DLQ[DLQ + replay]
+    ARC -.->|replay sender/time| PROC
 ```
 
 Key decisions:
