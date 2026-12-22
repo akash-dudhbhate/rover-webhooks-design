@@ -19,13 +19,13 @@ flowchart LR
 
 > **See it in 10 seconds:** `cd prototype && python3 demo.py`
 > **Proof, one command:** `cd prototype && python3 -m unittest`
-> → **11,099 tests pass** (~9s, stdlib only). Benchmark: 24,000
+> → **11,114 tests pass** (~9s, stdlib only). Benchmark: 24,000
 > requests with retries → exactly 20,000 stored, duplicates once.
 > This is Rover's ingestion problem in miniature: high-volume
 > events, dedupe, durability, replay.
 
 By Akash Dudhbhate. Main pick: **Option 2 — 1 TB/Day Webhooks**
-(`DESIGN.md`). Options 1 and 3 are also built completely, each
+(`DESIGN.md`). Options 1, 3 and 4 are also built completely, each
 with a tested prototype. `ai-chat-history.html` holds the complete
 challenge-related AI chat history, as requested.
 
@@ -38,7 +38,9 @@ challenge-related AI chat history, as requested.
   sharding, Bloom fast path, atomic claim, enumeration privacy.
 - `OPTION3-rate-limiter.md` — 100M/Min Rate Limiter: token
   bucket / GCRA, leased buckets with bounded-error proof.
-- `APPENDIX-other-options.md` — option 4 outline (money ledger).
+- `OPTION4-money-ledger.md` — Cross-Region Money Ledger: double-entry,
+  home-region writer, idempotency, hash chain, reconciliation.
+- `APPENDIX-other-options.md` — original short outlines.
 - `prototype/` — stdlib-only prototypes + tests + benchmarks.
 - `AUDIT.md`, `COST-OPS.md`, `WALKTHROUGH.md` — audit checklist,
   cost model, defence Q&A.
@@ -48,21 +50,24 @@ challenge-related AI chat history, as requested.
 ```bash
 cd prototype
 python3 demo.py                 # 30-second behaviour demo
-python3 -m unittest             # 11,099 tests (~9s)
+python3 -m unittest             # 11,114 tests (~9s)
 python3 benchmark.py            # Option 2 ingestion simulation
 python3 benchmark_uniqueness.py # Option 1
 python3 benchmark_rate_limiter.py # Option 3
+python3 benchmark_ledger.py       # Option 4
 ```
 
 ## Measured (single process, 22 Dec 2026)
 
-- 11,099 tests pass: 82 hand-written + 11,000 generated
+- 11,114 tests pass: 97 hand-written + 11,000 generated
   property/fuzz cases (seeded) + 1 count meta-test.
 - Option 2: 24,000 requests (20,000 unique + 4,000 retries),
   ~59k–70k req/s, stored exactly 20,000; Bloom FP 1.02% vs 1%.
 - Option 1: ~100k claims/s; 100 threads, one name → 1 winner.
 - Option 3: 0.8M–1.3M checks/s; leased 50 nodes, 1M checks,
   exactly 1,000 central calls, zero overshoot.
+- Option 4: ~39k transfers/s logic; 50 concurrent debits vs balance
+  for 10 → exactly 10 succeed; tamper breaks hash chain (tested).
 
 Honest reading: these prove the logic is correct and cheap —
 **not** production capacity, which is bounded by the durable log
