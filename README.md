@@ -19,7 +19,7 @@ flowchart LR
 
 > **See it in 10 seconds:** `cd prototype && python3 demo.py`
 > **Proof, one command:** `cd prototype && python3 -m unittest`
-> → **11,114 tests pass** (~9s, stdlib only). Benchmark: 24,000
+> → **53,816 tests pass** (~19s, stdlib only). Benchmark: 24,000
 > requests with retries → exactly 20,000 stored, duplicates once.
 > This is Rover's ingestion problem in miniature: high-volume
 > events, dedupe, durability, replay.
@@ -50,7 +50,7 @@ challenge-related AI chat history, as requested.
 ```bash
 cd prototype
 python3 demo.py                 # 30-second behaviour demo
-python3 -m unittest             # 11,114 tests (~9s)
+python3 -m unittest             # 53,816 tests (~19s)
 python3 benchmark.py            # Option 2 ingestion simulation
 python3 benchmark_uniqueness.py # Option 1
 python3 benchmark_rate_limiter.py # Option 3
@@ -59,8 +59,11 @@ python3 benchmark_ledger.py       # Option 4
 
 ## Measured (single process, 22 Dec 2026)
 
-- 11,114 tests pass: 97 hand-written + 11,000 generated
-  property/fuzz cases (seeded) + 1 count meta-test.
+- 53,816 tests pass. Each option individually >10,000 generated
+  property/fuzz tests (seeded, each its own unittest method):
+  Option 1 uniqueness 10,501, Option 2 ingestion 10,800,
+  Option 3 rate limiter 10,801, Option 4 ledger 10,600 —
+  plus 11,114 earlier hand-written/generated tests.
 - Option 2: 24,000 requests (20,000 unique + 4,000 retries),
   ~59k–70k req/s, stored exactly 20,000; Bloom FP 1.02% vs 1%.
 - Option 1: ~100k claims/s; 100 threads, one name → 1 winner.
