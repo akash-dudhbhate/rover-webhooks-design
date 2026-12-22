@@ -29,12 +29,19 @@ import time
 from dataclasses import dataclass
 
 
+def _finite_number(value) -> bool:
+    """True for a real, finite int/float -- bool/str/None are not numbers
+    here, matching the integral-argument validators below."""
+    return isinstance(value, (int, float)) \
+        and not isinstance(value, bool) and math.isfinite(value)
+
+
 # ---------------------------------------------------------------- token bucket
 class TokenBucket:
     """Lazy-refill token bucket. allow() is O(1) time, O(1) memory."""
 
     def __init__(self, rate_per_sec: float, burst: float, clock=time.monotonic):
-        if not math.isfinite(rate_per_sec) or not math.isfinite(burst) \
+        if not _finite_number(rate_per_sec) or not _finite_number(burst) \
                 or rate_per_sec <= 0 or burst < 1:
             raise ValueError("rate must be > 0 and burst >= 1 (finite)")
         self.rate = float(rate_per_sec)
@@ -51,7 +58,7 @@ class TokenBucket:
 
     def allow(self, cost: float = 1.0) -> bool:
         """Return True and consume one token if available. O(1)."""
-        if not math.isfinite(cost) or cost <= 0 or cost > self.burst:
+        if not _finite_number(cost) or cost <= 0 or cost > self.burst:
             raise ValueError("cost must be positive, finite and <= burst")
         with self._lock:
             self._refill(self._clock())
@@ -62,7 +69,7 @@ class TokenBucket:
 
     def retry_after(self, cost: float = 1.0) -> float:
         """Seconds until `cost` tokens will be available (0 if already)."""
-        if not math.isfinite(cost) or cost <= 0 or cost > self.burst:
+        if not _finite_number(cost) or cost <= 0 or cost > self.burst:
             raise ValueError("cost must be positive, finite and <= burst")
         with self._lock:
             self._refill(self._clock())
@@ -91,7 +98,7 @@ class GCRALimiter:
     """
 
     def __init__(self, rate_per_sec: float, burst: int, clock=time.monotonic):
-        if not math.isfinite(rate_per_sec) or rate_per_sec <= 0 \
+        if not _finite_number(rate_per_sec) or rate_per_sec <= 0 \
                 or isinstance(burst, bool) \
                 or not isinstance(burst, (int, float)) \
                 or not math.isfinite(burst) or int(burst) != burst or burst < 1:
@@ -102,7 +109,7 @@ class GCRALimiter:
         self._tau = (self.burst - 1) * self._t
         self._clock = clock
         self._tat: float | None = None
-        self._last_seen = 0.0
+        self._last_seen = float("-inf")  # clocks may start negative
         self._lock = threading.Lock()
 
     def allow(self) -> bool:
@@ -111,7 +118,8 @@ class GCRALimiter:
             now = max(self._clock(), self._last_seen)  # skew clamp
             self._last_seen = now
             if self._tat is None or now + 1e-9 >= self._tat - self._tau:
-                self._tat = max(self._tat or now, now) + self._t
+                self._tat = max(self._tat if self._tat is not None else now,
+                            now) + self._t  # TAT may be exactly 0.0
                 return True
             return False
 
@@ -137,12 +145,14 @@ class SlidingWindowCounter:
     def __init__(self, limit: int, window_sec: float, clock=time.monotonic):
         if isinstance(limit, bool) or not isinstance(limit, (int, float)) \
                 or not math.isfinite(limit) or int(limit) != limit or limit < 1 \
-                or not math.isfinite(window_sec) or window_sec <= 0:
+                or not _finite_number(window_sec) or window_sec <= 0:
             raise ValueError("limit >= 1 and finite window > 0 required")
         self.limit = int(limit)
         self.window = float(window_sec)
         self._clock = clock
-        self._window_start = math.floor(clock() / self.window) * self.window
+        now = clock()
+        self._window_start = math.floor(now / self.window) * self.window
+        self._last_seen = now  # skew clamp: time never moves backwards
         self._curr = 0
         self._prev = 0
         self._lock = threading.Lock()
@@ -151,15 +161,20 @@ class SlidingWindowCounter:
         start = math.floor(now / self.window) * self.window
         if start <= self._window_start:
             return  # same window, or clock stepped backwards: ignore
-        # exactly one window later: curr becomes prev; older: both reset
-        self._prev = self._curr if start - self._window_start <= self.window else 0
+        # Exactly one window later: curr becomes prev; older: both reset.
+        # Both starts are window multiples, so round the ratio: a raw
+        # `diff <= window` misfires on float error for decimal windows
+        # at large clock values (e.g. window=2.3 near t=1000).
+        windows_later = round((start - self._window_start) / self.window)
+        self._prev = self._curr if windows_later == 1 else 0
         self._curr = 0
         self._window_start = start
 
     def estimate(self) -> float:
         """Current weighted sliding-window estimate. O(1)."""
         with self._lock:
-            now = self._clock()
+            now = max(self._clock(), self._last_seen)
+            self._last_seen = now
             self._roll(now)
             elapsed_frac = min(1.0, max(0.0,
                 (now - self._window_start) / self.window))
@@ -168,7 +183,8 @@ class SlidingWindowCounter:
     def allow(self) -> bool:
         """Return True and consume one token if available. O(1)."""
         with self._lock:
-            now = self._clock()
+            now = max(self._clock(), self._last_seen)
+            self._last_seen = now
             self._roll(now)
             elapsed_frac = min(1.0, max(0.0,
                 (now - self._window_start) / self.window))
@@ -282,6 +298,7 @@ def simulate_distributed(
             or int(requests_per_node) != requests_per_node \
             or requests_per_node < 0:
         raise ValueError("nodes >= 1 and requests_per_node >= 0 (integers)")
+    nodes, requests_per_node = int(nodes), int(requests_per_node)
     store = CentralLeaseStore(rate_per_sec, burst, clock=clock)
     limiters = [LeasedNodeLimiter(store, chunk) for _ in range(nodes)]
 

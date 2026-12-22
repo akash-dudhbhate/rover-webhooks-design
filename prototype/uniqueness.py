@@ -56,13 +56,18 @@ def normalize_email(raw: str) -> str:
     if s.count("@") != 1:
         raise ValueError(f"invalid email: {raw!r}")
     local, domain = s.split("@")
-    if not local or len(local) > 64 or "." not in domain or " " in s \
+    if not local or len(local) > 64 or "." not in domain \
+            or any(ch.isspace() or unicodedata.category(ch).startswith("C")
+                   for ch in s) \
+            or any(not (ch.isalnum() or ch in "!#$%&'*+-/=?^_`{|}~.")
+                   for ch in local) \
             or local.startswith(".") or local.endswith(".") or ".." in local \
             or domain.startswith(".") or domain.endswith(".") \
             or ".." in domain or "_" in domain:
         raise ValueError(f"invalid email: {raw!r}")
     labels = domain.split(".")
     if any(not label or label.startswith("-") or label.endswith("-")
+           or any(not (ch.isalnum() or ch == "-") for ch in label)
            for label in labels) or len(labels[-1]) < 2 \
             or not labels[-1].isalpha():
         raise ValueError(f"invalid email: {raw!r}")
@@ -107,8 +112,12 @@ class ShardedUniquenessStore:
                 or not math.isfinite(num_shards) \
                 or int(num_shards) != num_shards or num_shards < 1:
             raise ValueError("num_shards must be a positive integer")
+        if isinstance(fp_rate, bool) \
+                or not isinstance(fp_rate, (int, float)) \
+                or not math.isfinite(fp_rate) or not 0 < fp_rate < 1:
+            raise ValueError("fp_rate must be between 0 and 1")
         self._shards = [_Shard(bloom_capacity_per_shard, fp_rate)
-                        for _ in range(num_shards)]
+                        for _ in range(int(num_shards))]
         self._clock = clock
         self.stats = {"bloom_negative": 0, "exact_lookups": 0, "claims_won": 0,
                       "claims_lost": 0}
@@ -166,7 +175,9 @@ class ShardedUniquenessStore:
     # -- reservation during signup (TTL, anti-squat) -------------------
     def reserve(self, kind: str, raw: str, token: str, ttl_s: float = 900) -> bool:
         """Hold a name for ttl_s; False if claimed/held by another token."""
-        if not math.isfinite(ttl_s) or ttl_s <= 0 \
+        if isinstance(ttl_s, bool) \
+                or not isinstance(ttl_s, (int, float)) \
+                or not math.isfinite(ttl_s) or ttl_s <= 0 \
                 or not isinstance(token, str) or not token.strip():
             raise ValueError("ttl_s positive/finite, token non-empty string")
         key = canonical_key(kind, raw)

@@ -11,6 +11,7 @@ Single-process teaching prototype: locks stand in for DB row locks / Raft shard.
 """
 from __future__ import annotations
 import hashlib, json, threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 class LedgerError(Exception): pass
@@ -41,6 +42,8 @@ class Ledger:
         self._idem = {}              # key -> (fingerprint, Receipt)
         self._locks = {}
         self._meta = threading.Lock()
+        self._tx_lock = threading.RLock()  # serialises idem-check+append+chain across disjoint account pairs
+        self._reversed = set()             # tx_ids already reversed (any key)
         self._seq = 0
         self._last_hash = "GENESIS"
 
@@ -63,6 +66,22 @@ class Ledger:
     @staticmethod
     def _unlock(locks):
         for l in reversed(locks): l.release()
+
+    @contextmanager
+    def _tx_locked(self, ids):
+        # Account locks alone don't protect _seq/_last_hash/_idem when two
+        # transfers touch disjoint pairs; _tx_lock makes check+append atomic.
+        with self._tx_lock:
+            locks = self._lock_accounts(ids)
+            try: yield
+            finally: self._unlock(locks)
+
+    def _ensure_clearing(self, account_id, currency):
+        try: self.open_account(account_id, currency, allow_negative=True)
+        except LedgerError: pass  # created concurrently / already exists
+
+    def _require(self, account_id):
+        if account_id not in self._accounts: raise UnknownAccount(account_id)
 
     def _append_locked(self, tx_id, legs, kind):
         # legs: [(account, signed_amount, currency)]; must balance per currency.
@@ -95,8 +114,7 @@ class Ledger:
         if self._accounts[src]["currency"] != cur or self._accounts[dst]["currency"] != cur:
             raise LedgerError("currency mismatch; use fx_transfer")
         fp = (src, dst, amount, cur, kind)
-        locks = self._lock_accounts([src, dst])
-        try:
+        with self._tx_locked([src, dst]):
             if idempotency_key in self._idem:
                 old_fp, receipt = self._idem[idempotency_key]
                 if old_fp != fp: raise IdempotencyConflict(idempotency_key)
@@ -110,33 +128,36 @@ class Ledger:
             receipt = Receipt(tx_id, idempotency_key, entries)
             self._idem[idempotency_key] = (fp, receipt)
             return receipt
-        finally: self._unlock(locks)
 
     def fund(self, dst, amount, idempotency_key, clearing="__clearing__"):
         # External money in: clearing account (allow_negative) -> dst, still balanced.
-        if clearing not in self._accounts:
-            self.open_account(clearing, self._accounts[dst]["currency"], allow_negative=True)
+        self._require(dst)
+        if not _valid_amount(amount): raise ValueError("amount must be positive int minor units")
+        if not isinstance(idempotency_key, str) or not idempotency_key: raise ValueError("idempotency_key")
+        self._ensure_clearing(clearing, self._accounts[dst]["currency"])
         return self.transfer(clearing, dst, amount, idempotency_key, kind="funding")
 
     def reverse(self, receipt, idempotency_key):
         # Compensating entries, never delete/edit originals.
         legs = [(e.account_id, -e.amount, e.currency) for e in receipt.entries]
         ids = [a for a,_,_ in legs]
-        locks = self._lock_accounts(ids)
-        try:
+        for a in ids: self._require(a)
+        with self._tx_locked(ids):
             if idempotency_key in self._idem:
                 fp, r = self._idem[idempotency_key]
                 if fp != ("reverse", receipt.tx_id): raise IdempotencyConflict(idempotency_key)
                 return Receipt(r.tx_id, idempotency_key, r.entries, duplicate=True)
+            if receipt.tx_id in self._reversed: raise LedgerError("already reversed")
             tx_id = f"rev-{receipt.tx_id}"
             entries = self._append_locked(tx_id, legs, "reversal")
+            self._reversed.add(receipt.tx_id)
             r = Receipt(tx_id, idempotency_key, entries)
             self._idem[idempotency_key] = (("reverse", receipt.tx_id), r)
             return r
-        finally: self._unlock(locks)
 
     def hold(self, account, amount, hold_id):
         if not _valid_amount(amount): raise ValueError("amount")
+        self._require(account)
         locks = self._lock_accounts([account])
         try:
             if hold_id in self._holds: raise LedgerError("hold exists")
@@ -147,11 +168,17 @@ class Ledger:
 
     def release_hold(self, hold_id):
         h = self._holds.get(hold_id)
-        if not h or h["state"] != "active": raise LedgerError("hold not active")
-        h["state"] = "released"
+        if not h: raise LedgerError("hold not active")
+        locks = self._lock_accounts([h["account"]])  # serialise vs spend/hold checks
+        try:
+            if h["state"] != "active": raise LedgerError("hold not active")
+            h["state"] = "released"
+        finally: self._unlock(locks)
 
-    def balance(self, account): return self._balances[account]
+    def balance(self, account):
+        self._require(account); return self._balances[account]
     def available(self, account):
+        self._require(account)
         held = sum(h["amount"] for h in self._holds.values() if h["account"]==account and h["state"]=="active")
         return self._balances[account] - held
     def entries(self): return tuple(self._entries)
@@ -177,23 +204,23 @@ class Ledger:
     def fx_transfer(self, src, dst, src_amount, dst_amount, idempotency_key, rate_note=""):
         """FX as two balanced legs via per-currency clearing accounts; rate recorded in kind."""
         if not (_valid_amount(src_amount) and _valid_amount(dst_amount)): raise ValueError("amounts")
+        self._require(src); self._require(dst)
         sc, dc = self._accounts[src]["currency"], self._accounts[dst]["currency"]
         if sc == dc: raise LedgerError("same currency; use transfer")
         for cur in (sc, dc):
-            cid = f"__fx_clearing_{cur}__"
-            if cid not in self._accounts: self.open_account(cid, cur, allow_negative=True)
+            self._ensure_clearing(f"__fx_clearing_{cur}__", cur)
         fp = ("fx", src, dst, src_amount, dst_amount, rate_note)
-        locks = self._lock_accounts([src, dst, f"__fx_clearing_{sc}__", f"__fx_clearing_{dc}__"])
-        try:
+        with self._tx_locked([src, dst, f"__fx_clearing_{sc}__", f"__fx_clearing_{dc}__"]):
             if idempotency_key in self._idem:
                 old, r = self._idem[idempotency_key]
                 if old != fp: raise IdempotencyConflict(idempotency_key)
                 return Receipt(r.tx_id, idempotency_key, r.entries, duplicate=True)
-            if self._balances[src] < src_amount: raise InsufficientFunds(src)
+            held = sum(h["amount"] for h in self._holds.values() if h["account"]==src and h["state"]=="active")
+            if not self._accounts[src]["allow_negative"] and self._balances[src] - held < src_amount:
+                raise InsufficientFunds(src)
             tx_id = f"fx-{hashlib.sha256(idempotency_key.encode()).hexdigest()[:12]}"
             entries = self._append_locked(tx_id, [
                 (src,-src_amount,sc),(f"__fx_clearing_{sc}__",src_amount,sc),
                 (f"__fx_clearing_{dc}__",-dst_amount,dc),(dst,dst_amount,dc)], f"fx:{rate_note}")
             r = Receipt(tx_id, idempotency_key, entries)
             self._idem[idempotency_key] = (fp, r); return r
-        finally: self._unlock(locks)
