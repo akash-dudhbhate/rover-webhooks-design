@@ -1,117 +1,142 @@
-# Rover Challenge — 1 TB/Day Webhooks
+# 1 TB/Day Webhooks
 
 [![Tests](https://github.com/akash-dudhbhate/rover-webhooks-design/actions/workflows/tests.yml/badge.svg)](https://github.com/akash-dudhbhate/rover-webhooks-design/actions/workflows/tests.yml)
 
-**Ack only after the event is durably in the log — a downstream
-crash becomes disk backlog, not data loss. Dedupe is tiered
-(Bloom → exact store → unique index), delivery at-least-once with
-idempotent consumers: effectively-once, stated honestly.**
+A simple design for receiving a very large number of webhook events
+without losing accepted events or processing the same event twice.
 
-```mermaid
-flowchart LR
-    S[Senders] --> GW[Gateway<br/>TLS · size cap · per-sender limit]
-    GW --> ING[Ingestion<br/>verify HMAC · assign ingest_id]
-    ING -->|acks=all, ack after quorum write| LOG[(Durable log<br/>Kafka, partitioned by sender)]
-    LOG --> PROC[Processors<br/>tiered dedupe · route]
-    PROC --> DOWN[Consumers<br/>detection · indexing · alerts]
-    LOG --> ARC[(Object archive<br/>zstd, date/sender)]
-    PROC --> DLQ[DLQ + replay]
-    ARC -.->|replay by sender/time| PROC
+By **Akash Dudhbhate**. This is Option 2 of the Rover system-design
+challenge. The full design is in [`DESIGN.md`](DESIGN.md).
+
+## The problem
+
+Senders can retry the same webhook many times. Downstream services can
+crash or become slow. The system must still:
+
+- accept events quickly;
+- not lose an event after telling the sender it was accepted;
+- ignore duplicate retries;
+- reject fake, old, oversized or abusive requests;
+- replay events after a downstream failure.
+
+## How it works
+
+```text
+Sender
+  -> Gateway: TLS, 1 MB payload limit, per-sender rate limit
+  -> Ingestion: verify HMAC signature and timestamp
+  -> Kafka/Redpanda: durable log, partitioned by sender
+  -> Processor: deduplicate, validate and route
+  -> Consumers: detection, indexing and alerts
+
+Raw payloads are archived in object storage.
+Failed events go to a dead-letter queue for replay.
 ```
 
-> **See it in 10 seconds:** `cd prototype && python3 demo.py`
-> **Proof, one command:** `cd prototype && python3 -m unittest`
-> → **53,833 tests pass** (stdlib only; runtime is machine-dependent). Benchmark: 24,000
-> requests with retries → exactly 20,000 stored, duplicates once.
-> This is Rover's ingestion problem in miniature: high-volume
-> events, dedupe, durability, replay.
+The sender receives `202 Accepted` only after Kafka confirms the
+durable write. Processing happens later, so a downstream crash creates
+a backlog instead of data loss.
 
-By Akash Dudhbhate. Main pick: **Option 2 — 1 TB/Day Webhooks**
-(`DESIGN.md`). Options 1, 3 and 4 are also built completely, each
-with a tested prototype.
+Duplicates are identified by:
 
-## AI chat history (as requested)
+```text
+(sender_id, idempotency_key)
+```
 
-- [**`ai-chat-history.html`**](ai-chat-history.html) — verbatim
-  challenge-related AI chat history, 22 December 2026
-  02:52:41–05:31:27 UTC (59 messages; unrelated personal topics
-  omitted, as stated in the file).
-- [**`AI-HISTORY-SUPPLEMENT.md`**](AI-HISTORY-SUPPLEMENT.md) — clearly
-  labelled **summary** (not a verbatim transcript) of the
-  challenge-related AI-assisted work after that cutoff, through
-  25 December 2026, added after the reviewer flagged the history as
-  missing/incomplete.
+Delivery is **at-least-once**. Consumers must be idempotent, which
+gives an effectively-once result. This design does not claim impossible
+end-to-end exactly-once delivery.
 
-## Contents
+## Technology choices
 
-- `DESIGN.md` — main submission: math (11.6 MB/s avg), API
-  contract, log-first architecture, tiered dedupe, v2 HMAC binding
-  sender + idempotency key + timestamp + body (legacy unbound
-  signature rejected), replay defence, failure table, trade-offs.
-- `OPTION1-uniqueness.md` — 10 Billion Accounts: normalisation,
-  sharding, Bloom fast path, atomic claim, enumeration privacy.
-- `OPTION3-rate-limiter.md` — 100M/Min Rate Limiter: token
-  bucket / GCRA, leased buckets with bounded-error proof.
-- `OPTION4-money-ledger.md` — Cross-Region Money Ledger: double-entry,
-  home-region writer, idempotency, hash chain, reconciliation.
-- `ai-chat-history.html` + `AI-HISTORY-SUPPLEMENT.md` — AI chat
-  history: verbatim export to 22 Dec 05:31 UTC, then a labelled
-  summary through 25 Dec 2026 (see section above).
-- `APPENDIX-other-options.md` — original short outlines.
-- `prototype/` — stdlib-only prototypes + tests + benchmarks.
-- `REQUIREMENTS-CHECKLIST.md` — every requirement Dhruv asked for,
-  mapped to its evidence, with known negatives stated.
-- `AUDIT.md`, `COST-OPS.md`, `WALKTHROUGH.md` — audit checklist,
-  cost model, defence Q&A.
+| Technology | Used? | Purpose |
+|---|---:|---|
+| Kafka/Redpanda | Design yes; prototype simulated | Durable queue/log, replay, ordering by sender partition |
+| HMAC-SHA256 signature | Yes | Verify sender, body, timestamp and idempotency key |
+| TLS | Design yes | Encrypt traffic between sender and gateway |
+| Payload size limit | Yes | Maximum 1 MB; larger payloads return `413` |
+| Rate limiting/throttling | Yes | Per-sender token bucket; excess returns `429` |
+| Redis | No, not as the queue | Optional dedupe/rate-limit store only; prototype simulates Redis behaviour |
+| Cassandra | Not currently used | Possible future metadata store; see below |
+| Snowflake ID | Not currently used | Good future choice for `ingest_id`; see below |
+| Server-Sent Events | No | Useful for a live dashboard, not for durable webhook ingestion |
 
-## Run
+## Should Cassandra be used?
+
+Cassandra could be a good choice for **event metadata** at very large
+scale because it handles write-heavy, partitioned data and can expire
+old rows with TTL. For example, metadata could be partitioned by sender
+and day.
+
+It should not replace Kafka as the webhook queue, and raw payloads
+should stay in object storage. Cassandra also adds operational
+complexity, hot-partition risk, tombstone/compaction concerns, and
+expensive lightweight transactions if strong compare-and-set behaviour
+is required for every event.
+
+Current decision: keep the design storage-neutral — partitioned
+metadata, object storage for payloads, and a RocksDB-style exact dedupe
+store. Choose Cassandra only if multi-region write availability and
+known partition-key queries justify operating it.
+
+## Should Snowflake ID be used?
+
+Yes, Snowflake-style IDs would be a sensible production choice for
+`ingest_id`: they are unique across ingestion nodes, roughly
+time-ordered, and do not need a central database sequence.
+
+The prototype currently uses a simple sequential integer. A production
+Snowflake generator must assign unique worker IDs and handle clock
+rollback safely. Snowflake ID would identify one ingestion attempt; it
+must not replace `(sender_id, idempotency_key)` as the deduplication
+identity, because every retry needs to map to the same event.
+
+## AI chat history
+
+- [`ai-chat-history.html`](ai-chat-history.html) — verbatim
+  challenge-related AI chat history for 22 December 2026,
+  02:52:41–05:31:27 UTC.
+- [`AI-HISTORY-SUPPLEMENT.md`](AI-HISTORY-SUPPLEMENT.md) — clearly
+  labelled summary of later challenge-related AI-assisted work through
+  25 December 2026. It is not a verbatim transcript.
+
+## Run the prototype
 
 ```bash
 cd prototype
-python3 demo.py                 # 30-second behaviour demo
-python3 -m unittest             # 53,833 tests
-python3 benchmark.py            # Option 2 ingestion simulation
-python3 benchmark_uniqueness.py # Option 1
-python3 benchmark_rate_limiter.py # Option 3
-python3 benchmark_ledger.py       # Option 4
+python3 demo.py
+python3 -m unittest
+python3 benchmark.py
 ```
 
-## Measured (single process, 22 Dec 2026 — historical)
+The prototype uses only the Python standard library. The current local
+suite has **53,867 tests**. Most large test counts are seeded generated
+variations, not that many separate hand-written scenarios.
 
-- 53,816 tests passed then (historical, 22 Dec; current suite is
-  53,833, above). Each option individually >10,000 generated
-  property/fuzz tests (seeded, each its own unittest method):
-  Option 1 uniqueness 10,501, Option 2 ingestion 10,800,
-  Option 3 rate limiter 10,801, Option 4 ledger 10,600 —
-  plus 11,114 earlier hand-written/generated tests.
-- Option 2: 24,000 requests (20,000 unique + 4,000 retries),
-  ~59k–70k req/s, stored exactly 20,000; Bloom FP 1.02% vs 1%.
-- Option 1: ~100k claims/s; 100 threads, one name → 1 winner.
-- Option 3: 0.8M–1.3M checks/s; leased 50 nodes, 1M checks,
-  exactly 1,000 central calls, zero overshoot.
-- Option 4: ~39k transfers/s logic; 50 concurrent debits vs balance
-  for 10 → exactly 10 succeed; tamper breaks hash chain (tested).
+## Important files
 
-Honest reading: these prove the logic is correct and cheap —
-**not** production capacity, which is bounded by the durable log
-and scales horizontally (see `DESIGN.md`).
+- [`DESIGN.md`](DESIGN.md) — complete system design and trade-offs.
+- [`REQUIREMENTS-CHECKLIST.md`](REQUIREMENTS-CHECKLIST.md) — requirement
+  evidence and known limitations.
+- [`WALKTHROUGH.md`](WALKTHROUGH.md) — interview/walkthrough questions.
+- [`COST-OPS.md`](COST-OPS.md) — cost and operations notes.
+- [`prototype/`](prototype/) — prototype, tests and benchmarks.
 
-## Project
+## Honest limitations
 
-This is the main submission repo; Options 1, 3 and 4 also live in
-their own repositories, one design per repo, not all in one —
-see [`docs/repo-structure.md`](docs/repo-structure.md).
+- Real Kafka, Redis, Cassandra and TLS infrastructure are not run in
+  the prototype.
+- Kafka and Redis behaviour is simulated locally.
+- Production capacity is not proven by the single-process tests.
+- The deduplication guarantee has a documented time window.
 
-- Branches: `main` stable/protected, `dev` integration, short-lived
-  `feature/*` / `fix/*` / `docs/*` via PR — [`docs/branching-and-releases.md`](docs/branching-and-releases.md)
-- Tracking: GitHub Projects board, labels, milestones, issue and
-  comment conventions — [`docs/project-board.md`](docs/project-board.md)
-- Docs index: [`docs/README.md`](docs/README.md) ·
-  Roadmap: [`docs/roadmap.md`](docs/roadmap.md) ·
-  Changelog: [`CHANGELOG.md`](CHANGELOG.md)
-- Contributing: [`CONTRIBUTING.md`](CONTRIBUTING.md) ·
-  Security: [`SECURITY.md`](SECURITY.md) ·
-  Conduct: [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)
+## Other options
+
+Options 1, 3 and 4 also have separate repositories:
+
+- [10 Billion Accounts](https://github.com/akash-dudhbhate/rover-uniqueness-design)
+- [100M/Min Rate Limiter](https://github.com/akash-dudhbhate/rover-rate-limiter-design)
+- [Cross-Region Money Ledger](https://github.com/akash-dudhbhate/rover-money-ledger-design)
 
 ## License
 
