@@ -1,4 +1,4 @@
-# Rover AI Chat History — Supplement (22–25 December 2026)
+# Rover AI Chat History — Supplement (22–26 December 2026)
 
 > **This is a summary log, not a verbatim transcript.** It accompanies
 > [`ai-chat-history.html`](ai-chat-history.html) and must be read with it.
@@ -63,6 +63,38 @@
   under a fresh idempotency key rejected by the service), the docs
   were updated to match the code, and the combined suite stood at
   53,833 tests passing.
+
+## 26 December 2026
+
+- Dhruv invited Akash to book a 15-minute AI-history/design walkthrough.
+  Akash chose 5:15–5:30 pm IST on 26 December 2026 and the booking was
+  confirmed.
+- With AI assistance, the three bonus projects received another attacker
+  round, company-style testing documentation, database-speed benchmarks
+  and security checks. Each project was updated through a GitHub issue,
+  branch, commits, pull request and merge to `main`.
+- The main README was simplified and updated with explicit technology
+  decisions for Kafka, Redis, Cassandra, Snowflake ID, payload limits,
+  HMAC signatures, TLS, throttling/rate limiting and Server-Sent Events.
+- Akash asked how the AI history is saved. This supplement was updated
+  with the process below instead of reconstructing missing chat messages.
+
+## How the AI history is saved
+
+1. **Verbatim export:** `ai-chat-history.html` stores the exact
+   challenge-related messages available for 22 December 2026,
+   02:52:41–05:31:27 UTC.
+2. **Summary log:** this supplement records later decisions, work,
+   evidence and limitations by date. It is never presented as a
+   word-for-word transcript.
+3. **GitHub evidence:** issues describe the task, branches isolate the
+   change, commits show the exact file changes, pull requests show the
+   review/merge, and issue comments record test results.
+4. **Requirement evidence:** `REQUIREMENTS-CHECKLIST.md` maps each
+   requirement to its evidence and known negatives.
+5. **Update rule:** after important AI-assisted work, record the date,
+   Akash's decision, what AI produced, files changed, tests actually run,
+   remaining limitations and the GitHub issue/PR/commit links.
 
 ## What AI did and did not do
 
